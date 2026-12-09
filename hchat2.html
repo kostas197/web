@@ -32,8 +32,8 @@
     }
 
     .top { position: fixed; top: 10px; left: 10px; right: 10px; z-index: 20; display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
-    .bar { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; max-width: 780px; pointer-events: auto; }
-    input { flex: 1 1 150px; padding: 8px; border-radius: 6px; border: 1px solid #333; background: #1a1f24; color: #fff; }
+    .bar { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; max-width: 920px; pointer-events: auto; }
+    input { flex: 1 1 130px; padding: 8px; border-radius: 6px; border: 1px solid #333; background: #1a1f24; color: #fff; }
     input:disabled { opacity: .5; }
     button { padding: 8px 12px; border: 0; border-radius: 6px; font-weight: 600; cursor: pointer; color: #fff; }
     #btnConnect { background: #2e7d32; }
@@ -50,8 +50,9 @@
 <body>
   <div class="top">
     <div class="bar">
-      <input id="broker" value="wss://broker.hivemq.com:8884/mqtt">
-      <input id="topic" value="volatile">
+      <input id="broker" value="wss://broker.hivemq.com:8884/mqtt" placeholder="Broker WSS">
+      <input id="topic" value="volatile" placeholder="Topic">
+      <input id="secret" type="password" placeholder="Clave compartida">
       <button id="btnConnect">Conectar</button>
       <button id="btnMic">Mic Off</button>
       <button id="btnCam">Cam Off</button>
@@ -69,37 +70,69 @@
     const rtcCfg = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
     const $ = id => document.getElementById(id);
-    const brokerEl = $('broker'), topicEl = $('topic'), statusEl = $('statusBox'), gridEl = $('grid');
+    const brokerEl = $('broker'), topicEl = $('topic'), secretEl = $('secret'), statusEl = $('statusBox'), gridEl = $('grid');
     const btnConnect = $('btnConnect'), btnMic = $('btnMic'), btnCam = $('btnCam'), btnDisconnect = $('btnDisconnect');
     const localVideo = $('localVideo');
 
-    let mqttClient = null, stream = null, timer = null, reconnectTimer = null;
+    let mqttClient = null, stream = null, timer = null, reconnectTimer = null, sharedKeyPass = '';
     let activeCall = false, manualClose = false, micOff = false, camOff = false;
-    const peers = new Map(); // id -> { pc, videoSender, iceQueue, tile, video, connected }
+    const peers = new Map();
 
     const setStatus = t => { statusEl.textContent = t; };
     const setConnectedUI = on => {
-      brokerEl.disabled = topicEl.disabled = on;
+      brokerEl.disabled = topicEl.disabled = secretEl.disabled = on;
       btnConnect.style.display = on ? 'none' : 'inline-block';
       btnMic.style.display = btnCam.style.display = btnDisconnect.style.display = on ? 'inline-block' : 'none';
     };
+
+    const enc = new TextEncoder(), dec = new TextDecoder();
+    const toB64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+    const fromB64 = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+
+    async function deriveKey(password, salt) {
+      const baseKey = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
+      return crypto.subtle.deriveKey(
+        { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+        baseKey,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['encrypt', 'decrypt']
+      );
+    }
+
+    async function encryptPayload(obj) {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const key = await deriveKey(sharedKeyPass, salt);
+      const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(obj)));
+      return JSON.stringify({ s: toB64(salt), i: toB64(iv), c: toB64(cipher) });
+    }
+
+    async function decryptPayload(raw) {
+      const pkt = JSON.parse(raw);
+      if (!pkt?.s || !pkt?.i || !pkt?.c) return null;
+      const key = await deriveKey(sharedKeyPass, fromB64(pkt.s));
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(pkt.i) }, key, fromB64(pkt.c));
+      return JSON.parse(dec.decode(plain));
+    }
 
     function updateGrid() {
       const count = [...peers.values()].filter(p => p.tile).length;
       gridEl.className = count > 1 ? `n${Math.min(count, 4)}` : '';
     }
 
-    function send(t, to, data) {
-      if (mqttClient?.connected) {
-        mqttClient.publish(t, JSON.stringify({ ...data, from: myId, to }));
-      }
+    async function send(t, to, data) {
+      if (!mqttClient?.connected || !sharedKeyPass) return;
+      const payload = await encryptPayload({ ...data, from: myId, to });
+      if (mqttClient?.connected) mqttClient.publish(t, payload);
     }
 
     function startHelloLoop(t) {
       clearInterval(timer);
-      const ping = () => {
+      const ping = async () => {
         if (!activeCall || manualClose || !mqttClient?.connected || peers.size >= MAX_REMOTE) return;
-        mqttClient.publish(t, JSON.stringify({ type: 'hello', from: myId }));
+        const payload = await encryptPayload({ type: 'hello', from: myId });
+        if (mqttClient?.connected) mqttClient.publish(t, payload);
       };
       ping();
       timer = setInterval(ping, 2000);
@@ -107,8 +140,7 @@
 
     function checkAllConnected() {
       if (!peers.size) return;
-      const allReady = [...peers.values()].every(p => p.connected);
-      if (allReady) {
+      if ([...peers.values()].every(p => p.connected)) {
         clearInterval(timer);
         timer = null;
         setStatus(`Conectado (${peers.size} peer${peers.size > 1 ? 's' : ''} · MQTT en espera)`);
@@ -128,8 +160,9 @@
       });
 
       mqttClient.on('message', async (_, raw) => {
-        let m; try { m = JSON.parse(raw); } catch { return; }
-        if (!m.from || m.from === myId) return;
+        let m;
+        try { m = await decryptPayload(raw.toString()); } catch { return; } // Clave distinta o paquete inválido: descartar
+        if (!m || !m.from || m.from === myId) return;
         if (m.to && m.to !== myId) return;
 
         let p = peers.get(m.from);
@@ -141,16 +174,16 @@
             setStatus(`Conectando con ${m.from}...`);
             const offer = await p.pc.createOffer({ iceRestart: true });
             await p.pc.setLocalDescription(offer);
-            send(t, m.from, { type: 'offer', sdp: p.pc.localDescription });
+            await send(t, m.from, { type: 'offer', sdp: p.pc.localDescription });
           } else if (!p.connected) {
-            send(t, m.from, { type: 'hello' });
+            await send(t, m.from, { type: 'hello' });
           }
         } else if (m.type === 'offer') {
           if (!p) p = createPeer(m.from, t);
           await p.pc.setRemoteDescription(m.sdp);
           while (p.iceQueue.length) await p.pc.addIceCandidate(p.iceQueue.shift()).catch(() => {});
           await p.pc.setLocalDescription(await p.pc.createAnswer());
-          send(t, m.from, { type: 'answer', sdp: p.pc.localDescription });
+          await send(t, m.from, { type: 'answer', sdp: p.pc.localDescription });
         } else if (m.type === 'answer' && p) {
           if (p.pc.signalingState === 'have-local-offer') {
             await p.pc.setRemoteDescription(m.sdp);
@@ -227,7 +260,10 @@
     }
 
     async function connectCall() {
-      if (!brokerEl.value.trim() || !topicEl.value.trim()) return;
+      sharedKeyPass = secretEl.value;
+      if (!brokerEl.value.trim() || !topicEl.value.trim() || !sharedKeyPass) {
+        return setStatus('Completa broker, topic y clave');
+      }
       manualClose = false; activeCall = true; micOff = camOff = false;
       btnMic.textContent = 'Mic Off'; btnCam.textContent = 'Cam Off';
       btnMic.classList.remove('off'); btnCam.classList.remove('off');
@@ -275,7 +311,7 @@
     };
 
     function cleanup(updateMsg = true) {
-      manualClose = true; activeCall = false;
+      manualClose = true; activeCall = false; sharedKeyPass = '';
       clearInterval(timer); clearTimeout(reconnectTimer);
       [...peers.keys()].forEach(removePeer);
       mqttClient?.end(true); mqttClient = null;
