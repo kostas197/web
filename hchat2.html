@@ -3,444 +3,170 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>WebRTC + MQTT P2P</title>
+  <title>P2P Call</title>
   <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
   <style>
     * { box-sizing: border-box; font-family: system-ui, sans-serif; }
-    html, body {
-      margin: 0;
-      padding: 0;
-      width: 100%;
-      height: 100dvh;
-      overflow: hidden;
-      background: #0b0e11;
-      color: #eee;
-    }
-
-    .stage {
-      position: relative;
-      width: 100%;
-      height: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: #0b0e11;
-    }
-
-    #remoteVideo {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      background: #0b0e11;
-    }
-
-    .top-bar {
-      position: fixed;
-      top: 12px;
-      left: 12px;
-      right: 12px;
-      z-index: 20;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      pointer-events: none;
-    }
-
-    .controls {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      width: 100%;
-      max-width: 820px;
-      margin: 0 auto;
-      pointer-events: auto;
-      background: rgba(18, 22, 27, 0.78);
-      backdrop-filter: blur(8px);
-      padding: 8px;
-      border-radius: 10px;
-      border: 1px solid rgba(255, 255, 255, 0.1);
-    }
-
-    input {
-      flex: 1 1 180px;
-      min-width: 140px;
-      padding: 8px 10px;
-      border-radius: 6px;
-      border: 1px solid #333;
-      background: #1a1f24;
-      color: #fff;
-      font-size: 0.9rem;
-    }
-
-    input:disabled { opacity: 0.5; }
-
-    button {
-      padding: 8px 14px;
-      border: none;
-      border-radius: 6px;
-      font-weight: 600;
-      font-size: 0.9rem;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-
-    button.off {
-      background: #ef6c00;
-      color: #fff;
-    }
-
-    #btnConnect { background: #2e7d32; color: #fff; }
-    #btnMic, #btnCam { background: #37474f; color: #fff; display: none; }
-    #btnDisconnect { background: #c62828; color: #fff; display: none; }
-
-    #status {
-      align-self: center;
-      font-size: 0.82rem;
-      color: #ddd;
-      background: rgba(0, 0, 0, 0.55);
-      padding: 4px 10px;
-      border-radius: 999px;
-      pointer-events: none;
-    }
-
-    .pip-box {
-      position: fixed;
-      bottom: 18px;
-      left: 18px;
-      z-index: 15;
-      width: 130px;
-      aspect-ratio: 3 / 4;
-      border-radius: 12px;
-      overflow: hidden;
-      background: #1c2127;
-      border: 2px solid rgba(255, 255, 255, 0.25);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-    }
-
-    #localVideo {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      transform: scaleX(-1);
-      display: block;
-    }
-
-    .cam-off-badge {
-      position: absolute;
-      inset: 0;
-      display: none;
-      align-items: center;
-      justify-content: center;
-      background: #1c2127;
-      color: #bbb;
-      font-size: 0.78rem;
-      text-align: center;
-      padding: 6px;
-    }
-
-    .pip-box.cam-off .cam-off-badge {
-      display: flex;
-    }
-
-    .pip-box.cam-off #localVideo {
-      display: none;
-    }
-
-    @media (min-width: 700px) {
-      .pip-box {
-        bottom: 24px;
-        left: 24px;
-        width: 210px;
-        aspect-ratio: 16 / 10;
-      }
-    }
+    html, body { margin: 0; width: 100%; height: 100dvh; overflow: hidden; background: #0b0e11; color: #eee; }
+    #remoteVideo { width: 100%; height: 100%; object-fit: contain; background: #0b0e11; }
+    .bar { position: fixed; top: 10px; left: 10px; right: 10px; z-index: 20; display: flex; flex-wrap: wrap; gap: 6px; max-width: 780px; margin: auto; }
+    input { flex: 1 1 150px; padding: 8px; border-radius: 6px; border: 1px solid #333; background: #1a1f24; color: #fff; }
+    input:disabled { opacity: .5; }
+    button { padding: 8px 12px; border: 0; border-radius: 6px; font-weight: 600; cursor: pointer; color: #fff; }
+    #btnConnect { background: #2e7d32; }
+    #btnMic, #btnCam { background: #37474f; display: none; }
+    #btnDisconnect { background: #c62828; display: none; }
+    button.off { background: #ef6c00; }
+    #status { position: fixed; top: 58px; left: 50%; transform: translateX(-50%); z-index: 20; font-size: .8rem; background: rgba(0,0,0,.6); padding: 4px 10px; border-radius: 99px; white-space: nowrap; }
+    .pip { position: fixed; bottom: 16px; left: 16px; z-index: 15; width: 130px; aspect-ratio: 4/3; border-radius: 10px; overflow: hidden; border: 2px solid #fff4; background: #181c20; }
+    #localVideo { width: 100%; height: 100%; object-fit: contain; transform: scaleX(-1); }
+    @media (min-width: 700px) { .pip { width: 200px; bottom: 22px; left: 22px; } }
   </style>
 </head>
 <body>
-
-  <div class="stage">
-    <video id="remoteVideo" autoplay playsinline></video>
-
-    <div class="top-bar">
-      <div class="controls">
-        <input type="text" id="brokerInput" value="wss://broker.hivemq.com:8884/mqtt" placeholder="Broker MQTT (WSS)">
-        <input type="text" id="topicInput" value="volatile" placeholder="Topic MQTT">
-        <button id="btnConnect">Conectar</button>
-        <button id="btnMic">Mic Off</button>
-        <button id="btnCam">Cam Off</button>
-        <button id="btnDisconnect">Desconectar</button>
-      </div>
-      <div id="status">Estado: Desconectado</div>
-    </div>
-
-    <div class="pip-box" id="pipBox">
-      <video id="localVideo" autoplay playsinline muted></video>
-      <div class="cam-off-badge">Cámara apagada</div>
-    </div>
+  <div class="bar">
+    <input id="broker" value="wss://broker.hivemq.com:8884/mqtt">
+    <input id="topic" value="volatile">
+    <button id="btnConnect">Conectar</button>
+    <button id="btnMic">Mic Off</button>
+    <button id="btnCam">Cam Off</button>
+    <button id="btnDisconnect">Desconectar</button>
   </div>
+  <div id="status">Desconectado</div>
+  <video id="remoteVideo" autoplay playsinline></video>
+  <div class="pip"><video id="localVideo" autoplay playsinline muted></video></div>
 
   <script>
-    const myId = Math.random().toString(36).substring(2, 10);
-    const iceConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+    const myId = Math.random().toString(36).slice(2, 10);
+    const rtcCfg = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+    let mqttClient, pc, stream, videoSender, peerId, timer, micOff = false, camOff = false, iceQueue = [];
 
-    let mqttClient = null;
-    let pc = null;
-    let localStream = null;
-    let videoSender = null;
-    let peerId = null;
-    let helloInterval = null;
-    let iceCandidateQueue = [];
+    const setStatus = t => status.textContent = t;
+    const setConnected = on => {
+      broker.disabled = topic.disabled = on;
+      btnConnect.style.display = on ? 'none' : 'inline-block';
+      btnMic.style.display = btnCam.style.display = btnDisconnect.style.display = on ? 'inline-block' : 'none';
+    };
 
-    let micMuted = false;
-    let camOff = false;
+    const send = (t, data) => mqttClient?.connected && mqttClient.publish(t, JSON.stringify({ ...data, from: myId, to: peerId }));
 
-    const brokerInput = document.getElementById('brokerInput');
-    const topicInput = document.getElementById('topicInput');
-    const btnConnect = document.getElementById('btnConnect');
-    const btnMic = document.getElementById('btnMic');
-    const btnCam = document.getElementById('btnCam');
-    const btnDisconnect = document.getElementById('btnDisconnect');
-    const statusEl = document.getElementById('status');
-    const localVideo = document.getElementById('localVideo');
-    const remoteVideo = document.getElementById('remoteVideo');
-    const pipBox = document.getElementById('pipBox');
-
-    function setStatus(text) {
-      statusEl.textContent = 'Estado: ' + text;
-    }
-
-    function setUiConnected(connected) {
-      brokerInput.disabled = connected;
-      topicInput.disabled = connected;
-      btnConnect.style.display = connected ? 'none' : 'inline-block';
-      btnMic.style.display = connected ? 'inline-block' : 'none';
-      btnCam.style.display = connected ? 'inline-block' : 'none';
-      btnDisconnect.style.display = connected ? 'inline-block' : 'none';
-    }
-
-    function updateMediaButtons() {
-      btnMic.textContent = micMuted ? 'Mic On' : 'Mic Off';
-      btnMic.classList.toggle('off', micMuted);
-
-      btnCam.textContent = camOff ? 'Cam On' : 'Cam Off';
-      btnCam.classList.toggle('off', camOff);
-      pipBox.classList.toggle('cam-off', camOff);
-    }
-
-    async function toggleMic() {
-      if (!localStream) return;
-      const audioTrack = localStream.getAudioTracks()[0];
-      if (!audioTrack) return;
-
-      micMuted = !micMuted;
-      audioTrack.enabled = !micMuted;
-      updateMediaButtons();
-    }
-
-    async function toggleCam() {
-      if (!localStream) return;
-
-      if (!camOff) {
-        // Apagar cámara y detener envío de frames RTP para ahorrar ancho de banda
-        camOff = true;
-        const oldVideoTracks = localStream.getVideoTracks();
-        oldVideoTracks.forEach(track => {
-          localStream.removeTrack(track);
-          track.stop();
-        });
-        if (videoSender) {
-          await videoSender.replaceTrack(null);
-        }
-        localVideo.srcObject = null;
-        updateMediaButtons();
-      } else {
-        // Reactivar cámara y reanudar envío de frames RTP
-        try {
-          const camStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-          const newTrack = camStream.getVideoTracks()[0];
-          localStream.addTrack(newTrack);
-          if (videoSender) {
-            await videoSender.replaceTrack(newTrack);
-          }
-          localVideo.srcObject = localStream;
-          camOff = false;
-          updateMediaButtons();
-        } catch (err) {
-          setStatus('No se pudo reactivar la cámara: ' + err.message);
-        }
-      }
-    }
-
-    async function startCall() {
-      const broker = brokerInput.value.trim();
-      const topic = topicInput.value.trim();
-      if (!broker || !topic) return alert('Completa broker y topic.');
-
-      micMuted = false;
-      camOff = false;
-      updateMediaButtons();
-      setUiConnected(true);
-      setStatus('Accediendo a cámara y micrófono...');
+    async function connectCall() {
+      if (!broker.value.trim() || !topic.value.trim()) return;
+      micOff = camOff = false;
+      btnMic.textContent = 'Mic Off'; btnCam.textContent = 'Cam Off';
+      btnMic.classList.remove('off'); btnCam.classList.remove('off');
+      setConnected(true);
+      setStatus('Pidiendo cámara y mic...');
 
       try {
-        localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-        localVideo.srcObject = localStream;
-      } catch (err) {
-        setStatus('Error de cámara/micrófono: ' + err.message);
-        cleanup();
-        return;
-      }
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20, max: 24 } },
+          audio: true
+        });
+        localVideo.srcObject = stream;
+      } catch (e) { setStatus('Error media: ' + e.message); return cleanup(); }
 
-      setStatus('Conectando a MQTT...');
-      mqttClient = mqtt.connect(broker);
+      const t = topic.value.trim();
+      setStatus('Conectando MQTT...');
+      mqttClient = mqtt.connect(broker.value.trim());
 
       mqttClient.on('connect', () => {
-        setStatus('Buscando otro peer en "' + topic + '"...');
-        mqttClient.subscribe(topic);
-
-        const announce = () => {
-          if (!peerId && mqttClient?.connected) {
-            mqttClient.publish(topic, JSON.stringify({ type: 'hello', from: myId }));
-          }
-        };
-        announce();
-        helloInterval = setInterval(announce, 2000);
+        setStatus('Buscando peer...');
+        mqttClient.subscribe(t);
+        const ping = () => !peerId && mqttClient?.connected && mqttClient.publish(t, JSON.stringify({ type: 'hello', from: myId }));
+        ping();
+        timer = setInterval(ping, 2000);
       });
 
-      mqttClient.on('message', async (_, payload) => {
-        let msg;
-        try { msg = JSON.parse(payload.toString()); } catch { return; }
-        if (!msg.from || msg.from === myId) return;
-        if (peerId && msg.from !== peerId) return;
+      mqttClient.on('message', async (_, raw) => {
+        let m; try { m = JSON.parse(raw); } catch { return; }
+        if (!m.from || m.from === myId || (peerId && m.from !== peerId)) return;
 
-        if (msg.type === 'hello' && !peerId) {
-          peerId = msg.from;
-          clearInterval(helloInterval);
-          mqttClient.publish(topic, JSON.stringify({ type: 'hello', from: myId }));
-
-          createPeerConnection(topic);
-
+        if (m.type === 'hello' && !peerId) {
+          peerId = m.from;
+          clearInterval(timer);
+          mqttClient.publish(t, JSON.stringify({ type: 'hello', from: myId }));
+          makePC(t);
           if (myId < peerId) {
-            setStatus('Peer encontrado. Iniciando llamada...');
-            const offer = await pc.createOffer();
-            await pc.setLocalDescription(offer);
-            sendSignal(topic, { type: 'offer', sdp: pc.localDescription });
-          } else {
-            setStatus('Peer encontrado. Esperando oferta...');
-          }
+            setStatus('Enviando oferta...');
+            await pc.setLocalDescription(await pc.createOffer());
+            send(t, { type: 'offer', sdp: pc.localDescription });
+          } else setStatus('Esperando oferta...');
+        } else if (m.type === 'offer') {
+          if (!pc) makePC(t);
+          await pc.setRemoteDescription(m.sdp);
+          await flushIce();
+          await pc.setLocalDescription(await pc.createAnswer());
+          send(t, { type: 'answer', sdp: pc.localDescription });
+        } else if (m.type === 'answer') {
+          await pc.setRemoteDescription(m.sdp);
+          await flushIce();
+        } else if (m.type === 'candidate' && m.candidate) {
+          const c = new RTCIceCandidate(m.candidate);
+          pc?.remoteDescription ? await pc.addIceCandidate(c) : iceQueue.push(c);
         }
-        else if (msg.type === 'offer' && peerId === msg.from) {
-          if (!pc) createPeerConnection(topic);
-          await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-          flushIceQueue();
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          sendSignal(topic, { type: 'answer', sdp: pc.localDescription });
-        }
-        else if (msg.type === 'answer' && peerId === msg.from) {
-          await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-          flushIceQueue();
-        }
-        else if (msg.type === 'candidate' && peerId === msg.from) {
-          const candidate = new RTCIceCandidate(msg.candidate);
-          if (pc && pc.remoteDescription) {
-            await pc.addIceCandidate(candidate);
-          } else {
-            iceCandidateQueue.push(candidate);
-          }
-        }
-      });
-
-      mqttClient.on('error', (err) => {
-        setStatus('Error MQTT: ' + err.message);
       });
     }
 
-    function sendSignal(topic, data) {
-      if (mqttClient && mqttClient.connected) {
-        mqttClient.publish(topic, JSON.stringify({ ...data, from: myId, to: peerId }));
-      }
-    }
-
-    function createPeerConnection(topic) {
-      pc = new RTCPeerConnection(iceConfig);
-      videoSender = null;
-
-      localStream.getTracks().forEach(track => {
-        const sender = pc.addTrack(track, localStream);
-        if (track.kind === 'video') {
-          videoSender = sender;
-        }
+    function makePC(t) {
+      pc = new RTCPeerConnection(rtcCfg);
+      stream.getTracks().forEach(track => {
+        const sender = pc.addTrack(track, stream);
+        if (track.kind === 'video') videoSender = sender;
       });
-
-      pc.ontrack = (event) => {
-        if (remoteVideo.srcObject !== event.streams[0]) {
-          remoteVideo.srcObject = event.streams[0];
-        }
-      };
-
-      pc.onicecandidate = (event) => {
-        if (event.candidate) {
-          sendSignal(topic, { type: 'candidate', candidate: event.candidate });
-        }
-      };
-
+      pc.ontrack = e => remoteVideo.srcObject = e.streams[0];
+      pc.onicecandidate = e => e.candidate && send(t, { type: 'candidate', candidate: e.candidate });
       pc.oniceconnectionstatechange = () => {
-        const state = pc.iceConnectionState;
-        if (state === 'connected' || state === 'completed') {
+        if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
           setStatus('Conectado P2P (MQTT cerrado)');
-          if (mqttClient) {
-            mqttClient.end(true);
-            mqttClient = null;
-          }
-        } else if (state === 'disconnected' || state === 'failed' || state === 'closed') {
-          setStatus('Llamada finalizada por el otro extremo');
-          cleanup();
+          mqttClient?.end(true); mqttClient = null;
+        } else if (['disconnected', 'failed', 'closed'].includes(pc.iceConnectionState)) {
+          setStatus('Desconectado'); cleanup();
         }
       };
     }
 
-    async function flushIceQueue() {
-      while (iceCandidateQueue.length > 0) {
-        await pc.addIceCandidate(iceCandidateQueue.shift());
+    const flushIce = async () => { while (iceQueue.length) await pc.addIceCandidate(iceQueue.shift()); };
+
+    btnMic.onclick = () => {
+      const a = stream?.getAudioTracks()[0];
+      if (!a) return;
+      micOff = !micOff;
+      a.enabled = !micOff;
+      btnMic.textContent = micOff ? 'Mic On' : 'Mic Off';
+      btnMic.classList.toggle('off', micOff);
+    };
+
+    btnCam.onclick = async () => {
+      if (!stream) return;
+      if (!camOff) {
+        camOff = true;
+        stream.getVideoTracks().forEach(tr => { stream.removeTrack(tr); tr.stop(); });
+        await videoSender?.replaceTrack(null);
+        localVideo.srcObject = null;
+        btnCam.textContent = 'Cam On'; btnCam.classList.add('off');
+      } else {
+        const vStream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20, max: 24 } }, audio: false });
+        const track = vStream.getVideoTracks()[0];
+        stream.addTrack(track);
+        await videoSender?.replaceTrack(track);
+        localVideo.srcObject = stream;
+        camOff = false;
+        btnCam.textContent = 'Cam Off'; btnCam.classList.remove('off');
       }
-    }
+    };
 
     function cleanup() {
-      clearInterval(helloInterval);
-      helloInterval = null;
-      peerId = null;
-      videoSender = null;
-      iceCandidateQueue = [];
-      micMuted = false;
-      camOff = false;
-
-      if (mqttClient) {
-        mqttClient.end(true);
-        mqttClient = null;
-      }
-      if (pc) {
-        pc.close();
-        pc = null;
-      }
-      if (localStream) {
-        localStream.getTracks().forEach(t => t.stop());
-        localStream = null;
-      }
-
-      localVideo.srcObject = null;
-      remoteVideo.srcObject = null;
-      updateMediaButtons();
-      setUiConnected(false);
+      clearInterval(timer); peerId = videoSender = null; iceQueue = [];
+      mqttClient?.end(true); mqttClient = null;
+      pc?.close(); pc = null;
+      stream?.getTracks().forEach(tr => tr.stop()); stream = null;
+      localVideo.srcObject = remoteVideo.srcObject = null;
+      setConnected(false);
     }
 
-    btnConnect.addEventListener('click', startCall);
-    btnMic.addEventListener('click', toggleMic);
-    btnCam.addEventListener('click', toggleCam);
-    btnDisconnect.addEventListener('click', () => {
-      setStatus('Desconectado');
-      cleanup();
-    });
+    btnConnect.onclick = connectCall;
+    btnDisconnect.onclick = () => { setStatus('Desconectado'); cleanup(); };
   </script>
 </body>
 </html>
