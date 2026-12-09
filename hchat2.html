@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>P2P Call</title>
+  <title>kos Call</title>
   <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
   <style>
     * { box-sizing: border-box; font-family: system-ui, sans-serif; }
@@ -51,7 +51,7 @@
   <div class="top">
     <div class="bar">
       <input id="broker" value="wss://broker.hivemq.com:8884/mqtt" placeholder="Broker WSS">
-      <input id="topic" value="kos/volatile/call" placeholder="Topic">
+      <input id="topic" value="volatile" placeholder="Topic">
       <input id="secret" value="ArgentinaCampeon22" type="password" placeholder="Clave compartida">
       <button id="btnConnect">Conectar</button>
       <button id="btnMic">Mic Off</button>
@@ -75,7 +75,7 @@
     const localVideo = $('localVideo');
 
     let mqttClient = null, stream = null, timer = null, reconnectTimer = null, sharedKeyPass = '';
-    let activeCall = false, manualClose = false, micOff = false, camOff = false;
+    let activeCall = false, manualClose = false, micOff = false, camOff = false, togglingCam = false;
     const peers = new Map();
 
     const setStatus = t => { statusEl.textContent = t; };
@@ -161,7 +161,7 @@
 
       mqttClient.on('message', async (_, raw) => {
         let m;
-        try { m = await decryptPayload(raw.toString()); } catch { return; } // Clave distinta o paquete inválido: descartar
+        try { m = await decryptPayload(raw.toString()); } catch { return; }
         if (!m || !m.from || m.from === myId) return;
         if (m.to && m.to !== myId) return;
 
@@ -210,7 +210,7 @@
       tile.append(video, badge);
       gridEl.appendChild(tile);
 
-      const p = { pc, videoSender: null, iceQueue: [], tile, video, connected: false };
+      const p = { pc, videoSender: null, iceQueue: [], tile, video, connected: false, dropTimer: null };
       peers.set(id, p);
       updateGrid();
 
@@ -223,17 +223,25 @@
       pc.ontrack = e => { video.srcObject = e.streams[0]; };
       pc.onicecandidate = e => e.candidate && send(t, id, { type: 'candidate', candidate: e.candidate });
       pc.oniceconnectionstatechange = () => {
-        if (!activeCall || manualClose) return;
+        if (!activeCall || manualClose || togglingCam) return;
         const st = pc.iceConnectionState;
         if (st === 'connected' || st === 'completed') {
+          clearTimeout(p.dropTimer);
+          p.dropTimer = null;
           p.connected = true;
           checkAllConnected();
         } else if (st === 'disconnected' || st === 'failed' || st === 'closed') {
-          p.connected = false;
-          removePeer(id);
-          setStatus('Peer desconectado · reconectando...');
-          if (!mqttClient?.connected) startSignaling();
-          else startHelloLoop(t);
+          clearTimeout(p.dropTimer);
+          // Esperar 2.5s antes de dar por caído el peer para evitar falsos cortes por cambios momentáneos de ruta/flujo
+          p.dropTimer = setTimeout(() => {
+            if (!activeCall || manualClose || togglingCam) return;
+            if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') return;
+            p.connected = false;
+            removePeer(id);
+            setStatus('Peer desconectado · reconectando...');
+            if (!mqttClient?.connected) startSignaling();
+            else startHelloLoop(t);
+          }, 2500);
         }
       };
       return p;
@@ -242,6 +250,7 @@
     function removePeer(id) {
       const p = peers.get(id);
       if (!p) return;
+      clearTimeout(p.dropTimer);
       p.pc.close();
       p.tile.remove();
       peers.delete(id);
@@ -264,7 +273,7 @@
       if (!brokerEl.value.trim() || !topicEl.value.trim() || !sharedKeyPass) {
         return setStatus('Completa broker, topic y clave');
       }
-      manualClose = false; activeCall = true; micOff = camOff = false;
+      manualClose = false; activeCall = true; micOff = camOff = togglingCam = false;
       btnMic.textContent = 'Mic Off'; btnCam.textContent = 'Cam Off';
       btnMic.classList.remove('off'); btnCam.classList.remove('off');
       setConnectedUI(true);
@@ -292,26 +301,34 @@
     };
 
     btnCam.onclick = async () => {
-      if (!stream) return;
-      if (!camOff) {
-        camOff = true;
-        stream.getVideoTracks().forEach(tr => { stream.removeTrack(tr); tr.stop(); });
-        for (const p of peers.values()) await p.videoSender?.replaceTrack(null);
-        localVideo.srcObject = null;
-        btnCam.textContent = 'Cam On'; btnCam.classList.add('off');
-      } else {
-        const vStream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20, max: 24 } }, audio: false });
-        const track = vStream.getVideoTracks()[0];
-        stream.addTrack(track);
-        for (const p of peers.values()) await p.videoSender?.replaceTrack(track);
-        localVideo.srcObject = stream;
-        camOff = false;
-        btnCam.textContent = 'Cam Off'; btnCam.classList.remove('off');
+      if (!stream || togglingCam) return;
+      togglingCam = true;
+      try {
+        if (!camOff) {
+          camOff = true;
+          stream.getVideoTracks().forEach(tr => { stream.removeTrack(tr); tr.stop(); });
+          for (const p of peers.values()) await p.videoSender?.replaceTrack(null);
+          localVideo.srcObject = null;
+          btnCam.textContent = 'Cam On'; btnCam.classList.add('off');
+        } else {
+          const vStream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20, max: 24 } },
+            audio: false
+          });
+          const track = vStream.getVideoTracks()[0];
+          stream.addTrack(track);
+          for (const p of peers.values()) await p.videoSender?.replaceTrack(track);
+          localVideo.srcObject = stream;
+          camOff = false;
+          btnCam.textContent = 'Cam Off'; btnCam.classList.remove('off');
+        }
+      } finally {
+        setTimeout(() => { togglingCam = false; }, 600);
       }
     };
 
     function cleanup(updateMsg = true) {
-      manualClose = true; activeCall = false; sharedKeyPass = '';
+      manualClose = true; activeCall = false; sharedKeyPass = ''; togglingCam = false;
       clearInterval(timer); clearTimeout(reconnectTimer);
       [...peers.keys()].forEach(removePeer);
       mqttClient?.end(true); mqttClient = null;
