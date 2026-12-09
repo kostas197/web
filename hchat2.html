@@ -1,0 +1,941 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>kos chat P2P</title>
+    <!-- Cargar MQTT.js y fflate -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <script src="https://unpkg.com/fflate@0.8.2/umd/index.js"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0b141a; color: #e9edef; display: flex; flex-direction: column; height: 100vh; padding: 10px; gap: 10px; }
+        
+        #config-panel { background: #202c33; padding: 10px; border-radius: 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+        input, select, button { padding: 8px 12px; border-radius: 6px; border: none; font-size: 14px; outline: none; }
+        input, select { background: #2a3942; color: #e9edef; flex: 1; min-width: 140px; }
+        button { background: #00a884; color: white; font-weight: bold; cursor: pointer; }
+        button:hover:not(:disabled) { background: #029374; }
+        button:disabled { opacity: 0.45; cursor: not-allowed; }
+        button#disconnect-btn, button#hangup-btn { background: #d93838; }
+        button#hangup-btn:hover:not(:disabled) { background: #b92b2b; }
+        button#call-btn { background: #53bdeb; color: #0b141a; }
+        button#call-btn:hover:not(:disabled) { background: #3fa5d3; }
+
+        .config-row { display: flex; gap: 8px; width: 100%; flex-wrap: wrap; align-items: center; }
+
+        /* Barra compacta de videollamada */
+        #video-bar {
+            display: none;
+            background: #111b21;
+            border: 1px solid #2a3942;
+            border-radius: 8px;
+            padding: 8px;
+            gap: 10px;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+        }
+        #video-bar.active { display: flex; }
+        .video-stage { position: relative; display: flex; gap: 8px; align-items: center; flex: 1; min-height: 180px; max-height: 260px; }
+        #remote-video { width: 100%; max-height: 250px; background: #000; border-radius: 6px; object-fit: cover; }
+        #local-video { width: 130px; height: 95px; background: #000; border-radius: 6px; border: 1px solid #2a3942; object-fit: cover; }
+        .call-controls { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+        .call-btn-sec { background: #2a3942; color: #e9edef; }
+        .call-btn-sec:hover:not(:disabled) { background: #374954; }
+
+        #chat-container { flex: 1; overflow-y: auto; background: #111b21; border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 6px; border: 1px solid #202c33; }
+        
+        .message { padding: 6px 10px; border-radius: 6px; word-break: break-word; font-size: 13px; line-height: 1.4; background: #202c33; max-width: 80%; }
+        .message.system { color: #8696a0; font-style: italic; align-self: center; }
+        .message.incoming { align-self: flex-start; border-left: 3px solid #00a884; }
+        .message.outgoing { align-self: flex-end; border-left: 3px solid #53bdeb; }
+        .sender { font-weight: bold; color: #53bdeb; margin-bottom: 2px; font-size: 11px; }
+        .time { font-size: 10px; color: #8696a0; text-align: right; margin-top: 2px; }
+        .file-link { display: inline-block; margin-top: 4px; padding: 4px 8px; background: #00a884; color: white; border-radius: 4px; text-decoration: none; font-weight: bold; }
+        .file-link:hover { background: #029374; }
+
+        /* Contenedor principal del input con menú flotante */
+        #input-container { display: flex; gap: 8px; align-items: center; position: relative; }
+        #message-input { flex: 1; }
+
+        button#attach-main-btn { background: #53bdeb; color: #0b141a; }
+        button#attach-main-btn:hover:not(:disabled) { background: #3fa5d3; }
+
+        /* Menú desplegable flotante minimalista */
+        #attach-menu {
+            display: none;
+            position: absolute;
+            bottom: 50px;
+            left: 0;
+            background: #202c33;
+            border: 1px solid #2a3942;
+            border-radius: 8px;
+            padding: 12px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+            z-index: 100;
+            flex-direction: column;
+            gap: 10px;
+            min-width: 250px;
+        }
+        #attach-menu.active { display: flex; }
+        .menu-label { font-size: 12px; color: #8696a0; margin-bottom: -4px; }
+        #peer-select { width: 100%; background: #2a3942; color: #e9edef; }
+        .menu-btns { display: flex; gap: 8px; }
+        .menu-btns button { flex: 1; font-size: 13px; }
+        button#attach-file-btn { background: #53bdeb; color: #0b141a; }
+        button#attach-folder-btn { background: #ffb703; color: #0b141a; }
+    </style>
+</head>
+<body>
+
+    <div id="config-panel">
+        <div class="config-row">
+            <select id="broker-select">
+                <option value="wss://broker.hivemq.com:8884/mqtt">HiveMQ (Público WSS)</option>
+                <option value="wss://broker.emqx.io:8084/mqtt">EMQX (Público WSS)</option>
+                <option value="wss://test.mosquitto.org:8081/mqtt">Mosquitto Eclipse (Público WSS)</option>
+                <option value="custom">-- Escribir URL personalizada --</option>
+            </select>
+            <input type="text" id="broker-url-custom" placeholder="wss://tu-servidor:puerto/mqtt" style="display:none;">
+            <input type="text" id="topic-input" placeholder="Topic" value="kos/volatile/chat">
+        </div>
+        <div class="config-row">
+            <input type="text" id="username-input" placeholder="Tu Nombre"> 
+            <input type="password" id="password-input" placeholder="Contraseña compartida">
+            <button id="connect-btn">Conectar</button>
+            <button id="call-btn" disabled title="Selecciona un usuario en el menú +">Videollamada</button>
+            <button id="disconnect-btn" style="display:none;">Desconectar</button>
+        </div>
+    </div>
+
+    <div id="video-bar">
+        <div class="video-stage">
+            <video id="remote-video" autoplay playsinline></video>
+            <video id="local-video" autoplay playsinline muted></video>
+        </div>
+        <div class="call-controls">
+            <button id="toggle-mic-btn" class="call-btn-sec">Mic ON</button>
+            <button id="toggle-cam-btn" class="call-btn-sec">Cam ON</button>
+            <button id="hangup-btn">Colgar</button>
+        </div>
+    </div>
+
+    <div id="chat-container">
+        <div class="message system">Estado: Desconectado. Selecciona un broker y conéctate.</div>
+    </div>
+
+    <div id="input-container">
+        <!-- Botón Attach a la izquierda -->
+        <button id="attach-main-btn" disabled>+</button>
+
+        <!-- Menú flotante desplegable -->
+        <div id="attach-menu">
+            <div class="menu-label">Enviar / Llamar a:</div>
+            <select id="peer-select" disabled>
+                <option value="">-- Sin usuarios activos --</option>
+            </select>
+            <div class="menu-label">Seleccionar contenido:</div>
+            <div class="menu-btns">
+                <button id="attach-file-btn">Archivo(s)</button>
+                <button id="attach-folder-btn">Carpeta</button>
+            </div>
+        </div>
+
+        <input type="text" id="message-input" placeholder="Escribe un mensaje..." disabled>
+        
+        <!-- Inputs ocultos -->
+        <input type="file" id="file-input" style="display:none;" multiple>
+        <input type="file" id="folder-input" style="display:none;" webkitdirectory directory>
+
+        <!-- Botón Enviar a la derecha -->
+        <button id="send-btn" disabled>Enviar</button>
+    </div>
+
+    <script>
+        let client = null;
+        let cryptoKey = null;
+        const mySessionId = 'session_' + Math.random().toString(36).substr(2, 9);
+        
+        const activePeers = new Map();
+
+        const rtcConfig = {
+            iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+        };
+
+        // Estado mínimo para videollamada 1 a 1
+        let callPc = null;
+        let callPeerId = null;
+        let localStream = null;
+
+        const brokerSelect = document.getElementById('broker-select');
+        const brokerUrlCustom = document.getElementById('broker-url-custom');
+        const topicInput = document.getElementById('topic-input');
+        const usernameInput = document.getElementById('username-input');
+        const passwordInput = document.getElementById('password-input');
+        const connectBtn = document.getElementById('connect-btn');
+        const callBtn = document.getElementById('call-btn');
+        const disconnectBtn = document.getElementById('disconnect-btn');
+        const videoBar = document.getElementById('video-bar');
+        const localVideo = document.getElementById('local-video');
+        const remoteVideo = document.getElementById('remote-video');
+        const toggleMicBtn = document.getElementById('toggle-mic-btn');
+        const toggleCamBtn = document.getElementById('toggle-cam-btn');
+        const hangupBtn = document.getElementById('hangup-btn');
+        const messageInput = document.getElementById('message-input');
+        const sendBtn = document.getElementById('send-btn');
+        
+        const attachMainBtn = document.getElementById('attach-main-btn');
+        const attachMenu = document.getElementById('attach-menu');
+        const attachFileBtn = document.getElementById('attach-file-btn');
+        const attachFolderBtn = document.getElementById('attach-folder-btn');
+        const fileInput = document.getElementById('file-input');
+        const folderInput = document.getElementById('folder-input');
+        const peerSelect = document.getElementById('peer-select');
+        const chatContainer = document.getElementById('chat-container');
+
+        const savedUsername = localStorage.getItem('mqtt_chat_username');
+        if (savedUsername) {
+            usernameInput.value = savedUsername;
+        }
+
+        brokerSelect.addEventListener('change', () => {
+            if (brokerSelect.value === 'custom') {
+                brokerUrlCustom.style.display = 'block';
+                brokerUrlCustom.focus();
+            } else {
+                brokerUrlCustom.style.display = 'none';
+            }
+        });
+
+        attachMainBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            attachMenu.classList.toggle('active');
+        });
+
+        document.addEventListener('click', (e) => {
+            if (!attachMenu.contains(e.target) && e.target !== attachMainBtn) {
+                attachMenu.classList.remove('active');
+            }
+        });
+
+        function syncCallButtonState() {
+            const connected = !!(client && client.connected);
+            callBtn.disabled = !(connected && peerSelect.value && !callPc);
+        }
+
+        peerSelect.addEventListener('change', syncCallButtonState);
+
+        function appendMessage(sender, text, type = 'incoming') {
+            const div = document.createElement('div');
+            div.className = `message ${type}`;
+            const timeString = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            
+            let senderHtml = sender ? `<div class="sender">${escapeHtml(sender)}</div>` : '';
+            div.innerHTML = `${senderHtml}<div>${escapeHtml(text)}</div><div class="time">${timeString}</div>`;
+            chatContainer.appendChild(div);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+            return div;
+        }
+
+        function appendFileLink(sender, fileName, url, type = 'incoming') {
+            const div = document.createElement('div');
+            div.className = `message ${type}`;
+            const timeString = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            let senderHtml = sender ? `<div class="sender">${escapeHtml(sender)}</div>` : '';
+            div.innerHTML = `${senderHtml}<div>Archivo recibido: <strong>${escapeHtml(fileName)}</strong><br><a class="file-link" href="${url}" download="${fileName}">Descargar Archivo</a></div><div class="time">${timeString}</div>`;
+            chatContainer.appendChild(div);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+        function registerPeer(sessionId, senderName) {
+            if (!sessionId || sessionId === mySessionId) return;
+            activePeers.set(sessionId, { name: senderName, lastSeen: Date.now() });
+            updatePeerSelect();
+        }
+
+        function updatePeerSelect() {
+            const currentSelected = peerSelect.value;
+            peerSelect.innerHTML = '';
+            
+            if (activePeers.size === 0) {
+                const opt = document.createElement('option');
+                opt.value = '';
+                opt.textContent = '-- Sin usuarios activos --';
+                peerSelect.appendChild(opt);
+                peerSelect.disabled = true;
+                syncCallButtonState();
+                return;
+            }
+
+            peerSelect.disabled = false;
+            const defaultOpt = document.createElement('option');
+            defaultOpt.value = '';
+            defaultOpt.textContent = '-- Seleccionar destinatario --';
+            peerSelect.appendChild(defaultOpt);
+
+            for (let [sessionId, peer] of activePeers.entries()) {
+                const opt = document.createElement('option');
+                opt.value = sessionId;
+                opt.textContent = peer.name;
+                peerSelect.appendChild(opt);
+            }
+
+            if (activePeers.has(currentSelected)) {
+                peerSelect.value = currentSelected;
+            }
+            syncCallButtonState();
+        }
+
+        async function getCryptoKey(password) {
+            const enc = new TextEncoder();
+            const keyMaterial = await window.crypto.subtle.importKey(
+                "raw",
+                enc.encode(password),
+                { name: "PBKDF2" },
+                false,
+                ["deriveKey"]
+            );
+            const salt = enc.encode("mqtt_chat_salt_fija");
+            return window.crypto.subtle.deriveKey(
+                { name: "PBKDF2", salt: salt, iterations: 100000, hash: "SHA-256" },
+                keyMaterial,
+                { name: "AES-GCM", length: 256 },
+                false,
+                ["encrypt", "decrypt"]
+            );
+        }
+
+        async function encryptMessage(text, key) {
+            const enc = new TextEncoder();
+            const iv = window.crypto.getRandomValues(new Uint8Array(12));
+            const encoded = enc.encode(text);
+            const ciphertext = await window.crypto.subtle.encrypt(
+                { name: "AES-GCM", iv: iv },
+                key,
+                encoded
+            );
+            const combined = new Uint8Array(iv.byteLength + ciphertext.byteLength);
+            combined.set(iv, 0);
+            combined.set(new Uint8Array(ciphertext), iv.byteLength);
+            return btoa(String.fromCharCode(...combined));
+        }
+
+        async function decryptMessage(base64Data, key) {
+            try {
+                const combined = Uint8Array.from(atob(base64Data), c => c.charCodeAt(0));
+                const iv = combined.slice(0, 12);
+                const ciphertext = combined.slice(12);
+                const decrypted = await window.crypto.subtle.decrypt(
+                    { name: "AES-GCM", iv: iv },
+                    key,
+                    ciphertext
+                );
+                return new TextDecoder().decode(decrypted);
+            } catch (e) {
+                return null;
+            }
+        }
+
+        async function calculateHash(arrayBuffer) {
+            const hashBuffer = await crypto.subtle.digest('SHA-256', arrayBuffer);
+            const hashArray = Array.from(new Uint8Array(hashBuffer));
+            return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+        }
+
+        async function sendEncryptedSignal(targetSessionId, signalObj) {
+            const topic = topicInput.value.trim();
+            const sender = usernameInput.value.trim() || 'Anónimo';
+            const payloadObj = {
+                sessionId: mySessionId,
+                targetSessionId: targetSessionId,
+                sender: sender,
+                type: 'signal',
+                signal: signalObj
+            };
+            const encrypted = await encryptMessage(JSON.stringify(payloadObj), cryptoKey);
+            client.publish(topic, encrypted, { qos: 0 });
+        }
+
+        // --- Videollamada WebRTC 1 a 1 ---
+        async function ensureCallMedia() {
+            if (localStream) return localStream;
+            localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+            localVideo.srcObject = localStream;
+            toggleMicBtn.textContent = 'Mic ON';
+            toggleCamBtn.textContent = 'Cam ON';
+            videoBar.classList.add('active');
+            return localStream;
+        }
+
+        function createCallPeerConnection(targetPeerId) {
+            callPeerId = targetPeerId;
+            const pc = new RTCPeerConnection(rtcConfig);
+            if (localStream) {
+                localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+            }
+            pc.ontrack = (event) => {
+                if (event.streams && event.streams[0]) {
+                    remoteVideo.srcObject = event.streams[0];
+                }
+            };
+            pc.onicecandidate = (event) => {
+                if (event.candidate) {
+                    sendEncryptedSignal(targetPeerId, {
+                        type: 'call_candidate',
+                        candidate: event.candidate
+                    });
+                }
+            };
+            pc.onconnectionstatechange = () => {
+                if (['disconnected', 'failed', 'closed'].includes(pc.connectionState)) {
+                    endCall(false);
+                }
+            };
+            callPc = pc;
+            syncCallButtonState();
+            return pc;
+        }
+
+        async function startVideoCall(targetPeerId) {
+            if (!targetPeerId || callPc) return;
+            const targetName = activePeers.get(targetPeerId)?.name || 'usuario';
+            try {
+                await ensureCallMedia();
+                const pc = createCallPeerConnection(targetPeerId);
+                const offer = await pc.createOffer();
+                await pc.setLocalDescription(offer);
+                await sendEncryptedSignal(targetPeerId, { type: 'call_offer', offer });
+                appendMessage('Sistema', `Llamando por video a ${targetName}...`, 'system');
+            } catch (err) {
+                appendMessage('Sistema', `❌ No se pudo iniciar la videollamada: ${err.message}`, 'system');
+                endCall(false);
+            }
+        }
+
+        function endCall(notifyPeer = true) {
+            if (notifyPeer && callPeerId) {
+                sendEncryptedSignal(callPeerId, { type: 'call_hangup' });
+            }
+            if (callPc) {
+                callPc.close();
+                callPc = null;
+            }
+            callPeerId = null;
+            remoteVideo.srcObject = null;
+            if (localStream) {
+                localStream.getTracks().forEach(t => t.stop());
+                localStream = null;
+                localVideo.srcObject = null;
+            }
+            videoBar.classList.remove('active');
+            syncCallButtonState();
+        }
+
+        callBtn.addEventListener('click', () => {
+            if (peerSelect.value) {
+                startVideoCall(peerSelect.value);
+            }
+        });
+
+        hangupBtn.addEventListener('click', () => endCall(true));
+
+        toggleMicBtn.addEventListener('click', () => {
+            const track = localStream?.getAudioTracks()[0];
+            if (!track) return;
+            track.enabled = !track.enabled;
+            toggleMicBtn.textContent = track.enabled ? 'Mic ON' : 'Mic OFF';
+        });
+
+        toggleCamBtn.addEventListener('click', () => {
+            const track = localStream?.getVideoTracks()[0];
+            if (!track) return;
+            track.enabled = !track.enabled;
+            toggleCamBtn.textContent = track.enabled ? 'Cam ON' : 'Cam OFF';
+        });
+
+        connectBtn.addEventListener('click', async () => {
+            let url = brokerSelect.value === 'custom' ? brokerUrlCustom.value.trim() : brokerSelect.value;
+            const topic = topicInput.value.trim();
+            const username = usernameInput.value.trim() || 'Anónimo';
+            const password = passwordInput.value;
+
+            if (!url || !topic || !password) {
+                alert('Introduce una URL válida, un topic y una contraseña compartida.');
+                return;
+            }
+
+            localStorage.setItem('mqtt_chat_username', username);
+
+            try {
+                cryptoKey = await getCryptoKey(password);
+            } catch (e) {
+                alert('Error al generar la clave criptográfica.');
+                return;
+            }
+
+            appendMessage('', `Conectando a ${url}...`, 'system');
+
+            client = mqtt.connect(url, {
+                clientId: 'mqtt_web_' + Math.random().toString(16).substr(2, 8),
+                clean: true
+            });
+
+            client.on('connect', () => {
+                appendMessage('', '¡Conectado exitosamente al broker MQTT!', 'system');
+                connectBtn.style.display = 'none';
+                disconnectBtn.style.display = 'inline-block';
+                brokerSelect.disabled = true;
+                brokerUrlCustom.disabled = true;
+                topicInput.disabled = true;
+                usernameInput.disabled = true;
+                passwordInput.disabled = true;
+                messageInput.disabled = false;
+                sendBtn.disabled = false;
+                attachMainBtn.disabled = false;
+                syncCallButtonState();
+                messageInput.focus();
+
+                client.subscribe(topic, (err) => {
+                    if (!err) {
+                        appendMessage('', `Suscrito al topic: ${topic}`, 'system');
+                    }
+                });
+            });
+
+            client.on('message', async (incomingTopic, payload) => {
+                const decryptedStr = await decryptMessage(payload.toString(), cryptoKey);
+                if (decryptedStr) {
+                    try {
+                        const data = JSON.parse(decryptedStr);
+                        if (data.sessionId === mySessionId) return;
+
+                        registerPeer(data.sessionId, data.sender);
+
+                        if (data.type === 'chat') {
+                            appendMessage(data.sender, data.text, 'incoming');
+                        } else if (data.type === 'signal') {
+                            if (data.targetSessionId && data.targetSessionId !== mySessionId) return;
+                            handleIncomingSignal(data.sessionId, data.sender, data.signal);
+                        }
+                    } catch (e) {
+                        appendMessage('Desconocido', decryptedStr, 'incoming');
+                    }
+                } else {
+                    appendMessage('Sistema', '[Mensaje ignorado: Contraseña incorrecta o ilegible]', 'system');
+                }
+            });
+
+            client.on('error', (err) => {
+                appendMessage('', `Error de conexión: ${err.message}`, 'system');
+                client.end();
+            });
+
+            client.on('close', () => {
+                resetUI();
+                appendMessage('', 'Conexión cerrada.', 'system');
+            });
+        });
+
+        disconnectBtn.addEventListener('click', () => {
+            if (client) client.end();
+        });
+
+        async function sendMessage() {
+            const text = messageInput.value.trim();
+            const topic = topicInput.value.trim();
+            const sender = usernameInput.value.trim() || 'Anónimo';
+
+            if (!text || !client || !client.connected || !cryptoKey) return;
+
+            const payloadObj = { 
+                sessionId: mySessionId,
+                sender: sender, 
+                type: 'chat',
+                text: text 
+            };
+            
+            const encryptedPayload = await encryptMessage(JSON.stringify(payloadObj), cryptoKey);
+
+            client.publish(topic, encryptedPayload, { qos: 0 }, (err) => {
+                if (!err) {
+                    appendMessage(sender, text, 'outgoing');
+                    messageInput.value = '';
+                } else {
+                    appendMessage('', 'Error al enviar mensaje', 'system');
+                }
+            });
+        }
+
+        const incomingConnections = new Map();
+
+        async function handleIncomingSignal(senderSessionId, senderName, sig) {
+            if (sig.type === 'call_offer') {
+                if (callPc) {
+                    sendEncryptedSignal(senderSessionId, { type: 'call_hangup' });
+                    return;
+                }
+                const accept = confirm(`${senderName} te está llamando por video. ¿Responder?`);
+                if (!accept) {
+                    sendEncryptedSignal(senderSessionId, { type: 'call_hangup' });
+                    return;
+                }
+                try {
+                    await ensureCallMedia();
+                    const pc = createCallPeerConnection(senderSessionId);
+                    await pc.setRemoteDescription(new RTCSessionDescription(sig.offer));
+                    const answer = await pc.createAnswer();
+                    await pc.setLocalDescription(answer);
+                    await sendEncryptedSignal(senderSessionId, { type: 'call_answer', answer });
+                    appendMessage('Sistema', `Videollamada conectada con ${senderName}.`, 'system');
+                } catch (err) {
+                    appendMessage('Sistema', `❌ Error al responder videollamada: ${err.message}`, 'system');
+                    endCall(false);
+                }
+                return;
+            }
+
+            if (sig.type === 'call_answer' && callPc && senderSessionId === callPeerId) {
+                await callPc.setRemoteDescription(new RTCSessionDescription(sig.answer));
+                return;
+            }
+
+            if (sig.type === 'call_candidate' && callPc && senderSessionId === callPeerId && sig.candidate) {
+                callPc.addIceCandidate(new RTCIceCandidate(sig.candidate)).catch(() => {});
+                return;
+            }
+
+            if (sig.type === 'call_hangup' && senderSessionId === callPeerId) {
+                appendMessage('Sistema', `${senderName} finalizó la videollamada.`, 'system');
+                endCall(false);
+                return;
+            }
+
+            // Señalización existente para transferencia de archivos
+            let pcConn = incomingConnections.get(senderSessionId);
+
+            if (!pcConn) {
+                const pc = new RTCPeerConnection(rtcConfig);
+                const connObj = { pc: pc, channel: null };
+                incomingConnections.set(senderSessionId, connObj);
+
+                pc.onicecandidate = (event) => {
+                    if (event.candidate) {
+                        sendEncryptedSignal(senderSessionId, {
+                            type: 'webrtc_candidate',
+                            candidate: event.candidate
+                        });
+                    }
+                };
+
+                pc.ondatachannel = (event) => {
+                    const channel = event.channel;
+                    connObj.channel = channel;
+                    setupReceiverChannel(senderSessionId, channel);
+                };
+
+                pcConn = connObj;
+            }
+
+            const pc = pcConn.pc;
+
+            if (sig.type === 'webrtc_offer') {
+                pc.setRemoteDescription(new RTCSessionDescription(sig.offer))
+                    .then(() => pc.createAnswer())
+                    .then(answer => pc.setLocalDescription(answer))
+                    .then(() => {
+                        sendEncryptedSignal(senderSessionId, { type: 'webrtc_answer', answer: pc.localDescription });
+                    });
+            } else if (sig.type === 'webrtc_candidate') {
+                pc.addIceCandidate(new RTCIceCandidate(sig.candidate)).catch(() => {});
+            }
+        }
+
+        function setupReceiverChannel(senderSessionId, channel) {
+            channel.binaryType = 'arraybuffer';
+            let receivedBuffers = [];
+            let receivedSize = 0;
+            let fileMeta = null;
+            let progressMsgDiv = null;
+
+            channel.onmessage = async (event) => {
+                if (typeof event.data === 'string') {
+                    const msg = JSON.parse(event.data);
+                    if (msg.type === 'file-meta') {
+                        fileMeta = msg;
+                        receivedBuffers = [];
+                        receivedSize = 0;
+                        progressMsgDiv = appendMessage('Sistema', `Recibiendo ${fileMeta.name}: 0%`, 'system');
+                    }
+                } else {
+                    receivedBuffers.push(event.data);
+                    receivedSize += event.data.byteLength;
+
+                    if (fileMeta) {
+                        const percent = Math.floor((receivedSize / fileMeta.size) * 100);
+                        if (progressMsgDiv) {
+                            progressMsgDiv.querySelector('div:nth-child(2)').textContent = `Recibiendo ${fileMeta.name}: ${percent}% (${(receivedSize / (1024*1024)).toFixed(1)} / ${(fileMeta.size / (1024*1024)).toFixed(1)} MB)`;
+                        }
+                    }
+
+                    if (receivedSize >= fileMeta.size) {
+                        if (progressMsgDiv) {
+                            progressMsgDiv.querySelector('div:nth-child(2)').textContent = `Verificando integridad SHA-256 de ${fileMeta.name}...`;
+                        }
+                        
+                        const completeBlob = new Blob(receivedBuffers);
+                        const arrayBuffer = await completeBlob.arrayBuffer();
+                        const calculatedHash = await calculateHash(arrayBuffer);
+
+                        if (calculatedHash === fileMeta.hash) {
+                            if (progressMsgDiv) progressMsgDiv.remove();
+                            const url = URL.createObjectURL(completeBlob);
+                            appendFileLink(fileMeta.sender, fileMeta.name, url, 'incoming');
+
+                            if (channel.readyState === 'open') {
+                                channel.send(JSON.stringify({ type: 'file-ack' }));
+                            }
+                        } else {
+                            if (progressMsgDiv) {
+                                progressMsgDiv.querySelector('div:nth-child(2)').textContent = `❌ ¡Error de integridad! El hash SHA-256 no coincide en ${fileMeta.name}.`;
+                            }
+                        }
+
+                        setTimeout(() => {
+                            const conn = incomingConnections.get(senderSessionId);
+                            if (conn) {
+                                conn.pc.close();
+                                incomingConnections.delete(senderSessionId);
+                            }
+                        }, 1000);
+                    }
+                }
+            };
+        }
+
+        async function sendFileToPeer(targetSessionId, fileBlob, fileName) {
+            const pc = new RTCPeerConnection(rtcConfig);
+            const channel = pc.createDataChannel('file-transfer', { ordered: true });
+            channel.binaryType = 'arraybuffer';
+
+            let ackReceived = false;
+
+            pc.onicecandidate = (event) => {
+                if (event.candidate) {
+                    sendEncryptedSignal(targetSessionId, {
+                        type: 'webrtc_candidate',
+                        candidate: event.candidate
+                    });
+                }
+            };
+
+            const openPromise = new Promise((resolve, reject) => {
+                channel.onopen = () => resolve();
+                setTimeout(() => reject(new Error('Timeout abriendo el túnel P2P')), 15000);
+            });
+
+            const ackPromise = new Promise((resolve) => {
+                channel.onmessage = (event) => {
+                    if (typeof event.data === 'string') {
+                        const msg = JSON.parse(event.data);
+                        if (msg.type === 'file-ack') resolve(true);
+                    }
+                };
+            });
+
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            sendEncryptedSignal(targetSessionId, { type: 'webrtc_offer', offer: offer });
+
+            const answerHandlerPromise = new Promise((resolve) => {
+                client.on('message', async (topic, payload) => {
+                    const decrypted = await decryptMessage(payload.toString(), cryptoKey);
+                    if (decrypted) {
+                        try {
+                            const data = JSON.parse(decrypted);
+                            if (data.sessionId === targetSessionId && data.type === 'signal') {
+                                const sig = data.signal;
+                                if (sig.type === 'webrtc_answer' && pc.signalingState === 'have-local-offer') {
+                                    await pc.setRemoteDescription(new RTCSessionDescription(sig.answer));
+                                    resolve();
+                                } else if (sig.type === 'webrtc_candidate') {
+                                    await pc.addIceCandidate(new RTCIceCandidate(sig.candidate)).catch(()=>{});
+                                }
+                            }
+                        } catch(e){}
+                    }
+                });
+            });
+
+            appendMessage('Sistema', `Abriendo túnel P2P con ${activePeers.get(targetSessionId)?.name || 'usuario'}...`, 'system');
+
+            try {
+                await Promise.race([answerHandlerPromise, openPromise]);
+                await openPromise;
+            } catch (e) {
+                appendMessage('Sistema', `❌ No se pudo abrir el túnel P2P con el usuario seleccionado.`, 'system');
+                pc.close();
+                return;
+            }
+
+            appendMessage('Sistema', `Calculando hash SHA-256 de ${fileName}...`, 'system');
+            const fullArrayBuffer = await fileBlob.arrayBuffer();
+            const hash = await calculateHash(fullArrayBuffer);
+
+            const sender = usernameInput.value.trim() || 'Anónimo';
+            channel.send(JSON.stringify({
+                type: 'file-meta',
+                name: fileName,
+                size: fileBlob.size,
+                hash: hash,
+                sender: sender
+            }));
+
+            const progressMsg = appendMessage('Sistema', `Enviando ${fileName}: 0%`, 'system');
+
+            const CHUNK_SIZE = 256 * 1024;
+            let offset = 0;
+
+            while (offset < fileBlob.size) {
+                if (channel.readyState !== 'open' || pc.connectionState === 'failed') {
+                    progressMsg.remove();
+                    appendMessage('Sistema', `❌ Error: La conexión se interrumpió durante el envío de ${fileName}.`, 'system');
+                    pc.close();
+                    return;
+                }
+
+                if (channel.bufferedAmount > 4 * 1024 * 1024) {
+                    await new Promise(resolve => {
+                        channel.bufferedAmountLowThreshold = 1 * 1024 * 1024;
+                        channel.onbufferedamountlow = () => {
+                            channel.onbufferedamountlow = null;
+                            resolve();
+                        };
+                        setTimeout(resolve, 50);
+                    });
+                }
+
+                const slice = fileBlob.slice(offset, offset + CHUNK_SIZE);
+                const chunk = await slice.arrayBuffer();
+                channel.send(chunk);
+                offset += chunk.byteLength;
+
+                const percent = Math.floor((offset / fileBlob.size) * 100);
+                progressMsg.querySelector('div:nth-child(2)').textContent = `Enviando ${fileName}: ${percent}% (${(offset / (1024*1024)).toFixed(1)} / ${(fileBlob.size / (1024*1024)).toFixed(1)} MB)`;
+            }
+
+            progressMsg.querySelector('div:nth-child(2)').textContent = `Esperando confirmación (ACK) de recepción de ${fileName}...`;
+
+            const ackResult = await Promise.race([
+                ackPromise,
+                new Promise(resolve => setTimeout(() => resolve(false), 45000))
+            ]);
+
+            progressMsg.remove();
+
+            if (ackResult) {
+                appendMessage('Sistema', `✅ ¡Archivo entregado y verificado correctamente: ${fileName}!`, 'system');
+            } else {
+                appendMessage('Sistema', `⚠️ Se enviaron los datos de ${fileName}, pero no se recibió confirmación final (ACK).`, 'system');
+            }
+
+            pc.close();
+        }
+
+        // --- Acciones de menú Attach ---
+        attachFileBtn.addEventListener('click', () => {
+            const targetSessionId = peerSelect.value;
+            if (!targetSessionId) {
+                alert('Por favor, selecciona un usuario de la lista en el menú Attach primero.');
+                return;
+            }
+            attachMenu.classList.remove('active');
+            fileInput.click();
+        });
+
+        fileInput.addEventListener('change', async () => {
+            const files = fileInput.files;
+            const targetSessionId = peerSelect.value;
+            if (!files.length || !targetSessionId) return;
+
+            for (let file of files) {
+                await sendFileToPeer(targetSessionId, file, file.name);
+            }
+            fileInput.value = '';
+        });
+
+        attachFolderBtn.addEventListener('click', () => {
+            const targetSessionId = peerSelect.value;
+            if (!targetSessionId) {
+                alert('Por favor, selecciona un usuario de la lista en el menú Attach primero.');
+                return;
+            }
+            attachMenu.classList.remove('active');
+            folderInput.click();
+        });
+
+        folderInput.addEventListener('change', async () => {
+            const files = folderInput.files;
+            const targetSessionId = peerSelect.value;
+            if (!files.length || !targetSessionId) return;
+
+            appendMessage('Sistema', 'Comprimiendo carpeta en formato .zip...', 'system');
+            
+            const zipFiles = {};
+            let folderName = 'carpeta';
+
+            for (let file of files) {
+                const relPath = file.webkitRelativePath || file.name;
+                const pathParts = relPath.split('/');
+                if (pathParts.length > 0) folderName = pathParts[0];
+
+                const buffer = await file.arrayBuffer();
+                zipFiles[relPath] = new Uint8Array(buffer);
+            }
+
+            fflate.zip(zipFiles, async (err, zippedData) => {
+                if (err) {
+                    appendMessage('Sistema', 'Error al comprimir la carpeta.', 'system');
+                    return;
+                }
+                const zipBlob = new Blob([zippedData], { type: 'application/zip' });
+                const zipName = `${folderName}.zip`;
+                
+                appendMessage('Sistema', `Carpeta comprimida (${(zipBlob.size / (1024*1024)).toFixed(1)} MB). Abriendo túnel...`, 'system');
+                await sendFileToPeer(targetSessionId, zipBlob, zipName);
+            });
+
+            folderInput.value = '';
+        });
+
+        sendBtn.addEventListener('click', sendMessage);
+        messageInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') sendMessage();
+        });
+
+        function resetUI() {
+            endCall(false);
+            connectBtn.style.display = 'inline-block';
+            disconnectBtn.style.display = 'none';
+            brokerSelect.disabled = false;
+            brokerUrlCustom.disabled = false;
+            topicInput.disabled = false;
+            usernameInput.disabled = false;
+            passwordInput.disabled = false;
+            messageInput.disabled = true;
+            sendBtn.disabled = true;
+            attachMainBtn.disabled = true;
+            callBtn.disabled = true;
+            peerSelect.disabled = true;
+            activePeers.clear();
+            updatePeerSelect();
+            attachMenu.classList.remove('active');
+        }
+
+        function escapeHtml(text) {
+            const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
+            return text.replace(/[&<>"']/g, m => map[m]);
+        }
+    </script>
+</body>
+</html>
